@@ -28,7 +28,8 @@ const validateManifest = ajv.compile(schema);
  * `javascript:` or `data:` URL, which HTML autoescaping does not neutralize.
  */
 const ALLOWED_URL_FIELDS = [/^urls\.[a-z_]+$/, /^business\.map_url$/, /^member\.photo_url$/];
-const URL_ATTRIBUTE = /\b(?:href|src|srcset|action|formaction|poster|data|cite)\s*=\s*["']\s*\{\{-?\s*([^}]*?)\s*-?\}\}/gi;
+// The quote is optional: `href={{ x }}` is as dangerous as `href="{{ x }}"`.
+const URL_ATTRIBUTE = /\b(?:href|src|srcset|action|formaction|poster|data|cite)\s*=\s*["']?\s*\{\{-?\s*([^}]*?)\s*-?\}\}/gi;
 
 /**
  * Returns the expressions that start a URL attribute without being an

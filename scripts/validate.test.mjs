@@ -139,4 +139,15 @@ describe('checkUrlAttributes', () => {
     assert.deepEqual(checkUrlAttributes('<img src="{{ business.name | lower }}">'), ['business.name | lower']);
     assert.deepEqual(checkUrlAttributes('<form action="{{ business.email }}"></form>'), ['business.email']);
   });
+
+  it('checks unquoted attribute values', () => {
+    assert.deepEqual(checkUrlAttributes('<a href={{ options.link }}>x</a>'), ['options.link']);
+    assert.deepEqual(checkUrlAttributes('<img alt="" src={{-options.logo-}}>'), ['options.logo']);
+    assert.deepEqual(checkUrlAttributes('<a href={{urls.booking}}>Book</a>'), []);
+  });
+
+  it('checks single-quoted attribute values', () => {
+    assert.deepEqual(checkUrlAttributes("<a href=' {{- options.link }}'>x</a>"), ['options.link']);
+    assert.deepEqual(checkUrlAttributes("<a href='{{ urls.booking }}'>Book</a>"), []);
+  });
 });
