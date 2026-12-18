@@ -271,6 +271,21 @@ describe('checkScriptElements', () => {
     assert.throws(() => checkScriptElements('<p>{% endraw %}</p>'), /raw/);
   });
 
+  it('rejects autoescape blocks, which can turn off HTML escaping', () => {
+    const unescaped = '{% autoescape false %}<p>{{ business.name }}</p>{% endautoescape %}';
+    assert.throws(() => checkScriptElements(unescaped), /autoescape/);
+    assert.throws(() => checkUrlAttributes(unescaped), /autoescape/);
+    assert.throws(() => checkScriptElements('{%- autoescape false -%}x{%- endautoescape -%}'), /autoescape/);
+    assert.throws(() => checkScriptElements('{%+autoescape "none"%}x{% endautoescape %}'), /autoescape/);
+    assert.throws(() => checkScriptElements('<p title="{% autoescape false %}x{% endautoescape %}">'), /autoescape/);
+    assert.throws(() => checkScriptElements('<!-- {% autoescape false %} -->x{% endautoescape %}'), /autoescape/);
+    assert.throws(() => checkScriptElements('<style>{% autoescape false %}</style>x{% endautoescape %}'), /autoescape/);
+    // Even `true` is rejected: templates never need the block.
+    assert.throws(() => checkScriptElements('{% autoescape true %}x{% endautoescape %}'), /autoescape/);
+    // The word alone is fine.
+    assert.doesNotThrow(() => checkScriptElements('<p>{{ "autoescape" }} autoescape</p>'));
+  });
+
   it('ends expressions where the template engine does, counting nested braces', () => {
     // The `}}` closing the inner dict does not end the expression, so `"{#"`
     // stays a string literal and does not hide the markup after it.

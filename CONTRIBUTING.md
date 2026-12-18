@@ -29,7 +29,8 @@ The full format is defined in [`schema/template.schema.json`](schema/template.sc
 - **Accessible.** Semantic HTML, one `h1` per page, labelled sections, visible
   focus, sufficient color contrast, `alt` text on images.
 - **Mobile first.** Most visitors arrive from a QR code on a phone.
-- **Never disable autoescaping** (no `|safe` on business data).
+- **Never disable autoescaping.** The validator rejects `{% autoescape %}`
+  blocks, and the server removes the `safe` filter.
 - **URLs only from safe fields.** Autoescaping does not stop `javascript:` or
   `data:` URLs, so a URL attribute (`href`, `src`, `action`, ...) may only
   start with a literal (`#main`, `tel:`, `mailto:`) or with one of the fields
@@ -44,6 +45,17 @@ The full format is defined in [`schema/template.schema.json`](schema/template.sc
   template construct left open at the end of a file is an error.
 - **No `{% raw %}` blocks.** Their literal output can hide markup from the
   validator, so it rejects them.
+- **The layout renders only the page body.** The server builds the document
+  shell itself (`<html>`, `<head>`, `<title>`, meta description, stylesheet
+  links and the `<body>` classes) and discards any `<html>`, `<head>` or
+  `<body>` a template outputs. Do not add them.
+- **No inline CSS.** `style="..."` attributes and `<style>` elements are
+  removed by the server. Put every rule in `assets/style.css`; theme values
+  come from `color` options (see below).
+- **Optional values may be `null`.** The server sends `null` for unset
+  optional fields (such as `section.variant`), and `default(...)` only
+  replaces *undefined* values. Use `or` for a fallback:
+  `{{ section.variant or 'centered' }}`.
 
 ## 3. Options
 
@@ -52,10 +64,21 @@ Options become form fields in the panel editor and are available as
 
 | `type` | Extra keys | Value in templates |
 |---|---|---|
-| `color` | | `#RRGGBB` (validated, safe to use in CSS custom properties) |
+| `color` | | `#RRGGBB`, served as a CSS custom property (see below) |
 | `select` | `choices` | one of the choices |
 | `boolean` | | `true` / `false` |
 | `text` | `max_length` | plain text (autoescaped) |
+
+A `color` option is exposed to CSS, not written into HTML: the server
+generates a theme stylesheet, linked after `assets/style.css`, that sets
+`--<key>` on `:root` with underscores turned into dashes. For example
+`[options.accent_color]` becomes `--accent-color`. Declare the option's
+`default` in `:root` of `assets/style.css` too, and use `var(--accent-color)`
+in your rules.
+
+`heading_font`-style choices that change the whole page are applied as
+`<body>` classes by the server (`font-<choice>`), since templates do not
+render `<body>`.
 
 ## 4. Rendering context
 

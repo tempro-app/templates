@@ -1,5 +1,5 @@
-{#- Hero. Variants: "centered" (default) and "left". #}
-<section class="hero hero--{{ section.variant | default('centered') }}" aria-labelledby="hero-title">
+{#- Hero. Variants: "centered" (default) and "left". The server sends null when no variant is set, and `default` only replaces undefined values, so `or` is used. #}
+<section class="hero hero--{{ section.variant or 'centered' }}" aria-labelledby="hero-title">
   <div class="container">
     <h1 id="hero-title">{{ business.name }}</h1>
     {% if options.tagline %}<p class="hero__tagline">{{ options.tagline }}</p>{% endif %}
