@@ -33,7 +33,9 @@ The full format is defined in [`schema/template.schema.json`](schema/template.sc
 - **URLs only from safe fields.** Autoescaping does not stop `javascript:` or
   `data:` URLs, so a URL attribute (`href`, `src`, `action`, ...) may only
   start with a literal (`#main`, `tel:`, `mailto:`) or with one of the fields
-  marked *URL* in the context table below. The validator enforces this.
+  marked *URL* in the context table below. The validator enforces this for
+  attributes inside HTML tags, checking every expression that can start the
+  value (including those in `{% if %}` branches), and also rejects `<script>`.
 
 ## 3. Options
 

@@ -28,22 +28,154 @@ const validateManifest = ajv.compile(schema);
  * `javascript:` or `data:` URL, which HTML autoescaping does not neutralize.
  */
 const ALLOWED_URL_FIELDS = [/^urls\.[a-z_]+$/, /^business\.map_url$/, /^member\.photo_url$/];
-// The quote is optional: `href={{ x }}` is as dangerous as `href="{{ x }}"`.
-const URL_ATTRIBUTE = /\b(?:href|src|srcset|action|formaction|poster|data|cite)\s*=\s*["']?\s*\{\{-?\s*([^}]*?)\s*-?\}\}/gi;
+const URL_ATTRIBUTE_NAMES = 'href|src|srcset|action|formaction|poster|data|cite';
+// Inside a tag: a URL attribute followed by `=`; its value is read by readValue.
+const URL_ATTRIBUTE = new RegExp(`\\b(?:${URL_ATTRIBUTE_NAMES})\\s*=\\s*`, 'gi');
+// Elements whose content is raw text, not markup: skipped when scanning tags.
+const RAW_TEXT_ELEMENTS = new Set(['script', 'style']);
+const TEMPLATE_DELIMITERS = { '{{': '}}', '{%': '%}', '{#': '#}' };
+
+/** Index just past the template construct starting at `i`, or -1 if none. */
+function skipTemplateSyntax(source, i) {
+  const close = TEMPLATE_DELIMITERS[source.slice(i, i + 2)];
+  if (!close) return -1;
+  const end = source.indexOf(close, i + 2);
+  return end === -1 ? source.length : end + 2;
+}
 
 /**
- * Returns the expressions that start a URL attribute without being an
- * allowed field (empty when the HTML is fine).
+ * Yields every HTML start/end tag (`<name ...>` or `</name>`) with its name
+ * (lowercase) and source. Text, HTML comments and the content of `<script>`
+ * and `<style>` are not tags. The end of a tag is found past quoted values
+ * and template syntax, so `{{ a > b }}` does not end it.
+ * @param {string} html template source
+ */
+function* scanTags(html) {
+  let i = 0;
+  while (i < html.length) {
+    const start = html.indexOf('<', i);
+    if (start === -1) return;
+    if (html.startsWith('<!--', start)) {
+      const end = html.indexOf('-->', start + 4);
+      i = end === -1 ? html.length : end + 3;
+      continue;
+    }
+    const nameMatch = /^<\/?([a-zA-Z][a-zA-Z0-9-]*)/.exec(html.slice(start, start + 64));
+    if (!nameMatch) {
+      i = start + 1;
+      continue;
+    }
+    let j = start + nameMatch[0].length;
+    let quote = null;
+    while (j < html.length) {
+      const ch = html[j];
+      if (quote) {
+        if (ch === quote) quote = null;
+        j += 1;
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+        j += 1;
+      } else if (ch === '>') {
+        break;
+      } else {
+        const skipped = skipTemplateSyntax(html, j);
+        j = skipped === -1 ? j + 1 : skipped;
+      }
+    }
+    const name = nameMatch[1].toLowerCase();
+    const closing = html[start + 1] === '/';
+    yield { name, closing, source: html.slice(start, j + 1) };
+    i = j + 1;
+    if (!closing && RAW_TEXT_ELEMENTS.has(name)) {
+      const end = html.slice(i).search(new RegExp(`</${name}[\\s>/]`, 'i'));
+      i = end === -1 ? html.length : i + end;
+    }
+  }
+}
+
+/** Reads an attribute value starting at `i` (quoted or not), skipping template syntax. */
+function readValue(tag, i) {
+  const quote = tag[i] === '"' || tag[i] === "'" ? tag[i] : null;
+  let j = quote ? i + 1 : i;
+  const start = j;
+  while (j < tag.length) {
+    const skipped = skipTemplateSyntax(tag, j);
+    if (skipped !== -1) {
+      j = skipped;
+    } else if (quote ? tag[j] === quote : /[\s>]/.test(tag[j])) {
+      break;
+    } else {
+      j += 1;
+    }
+  }
+  return tag.slice(start, j);
+}
+
+/**
+ * Expressions (`{{ ... }}`) that can start the URL in `value`: those preceded
+ * only by whitespace, template tags (`{% %}`, `{# #}`) and other expressions.
+ * Literal text (`tel:`, `/`, `#`, ...) fixes the URL scheme, so later
+ * expressions are not checked.
+ */
+function leadingExpressions(value) {
+  const expressions = [];
+  let i = 0;
+  while (i < value.length) {
+    if (/\s/.test(value[i])) {
+      i += 1;
+      continue;
+    }
+    const end = skipTemplateSyntax(value, i);
+    if (end === -1) break;
+    if (value.startsWith('{{', i)) {
+      expressions.push(
+        value
+          .slice(i + 2, end - 2)
+          .replace(/^[-+]/, '')
+          .replace(/[-+]$/, '')
+          .trim(),
+      );
+    }
+    i = end;
+  }
+  return expressions;
+}
+
+/**
+ * Returns the expressions that can start a URL attribute (inside an HTML
+ * tag) without being an allowed field (empty when the HTML is fine). Text
+ * outside tags is not an attribute; `<script>` is rejected by
+ * checkScriptElements and `<style>` content is plain CSS text.
  * @param {string} html template source
  * @returns {string[]}
  */
 export function checkUrlAttributes(html) {
   const offending = [];
-  for (const match of html.matchAll(URL_ATTRIBUTE)) {
-    const expression = match[1];
-    if (!ALLOWED_URL_FIELDS.some((allowed) => allowed.test(expression))) offending.push(expression);
+  for (const tag of scanTags(html)) {
+    if (tag.closing) continue;
+    for (const match of tag.source.matchAll(URL_ATTRIBUTE)) {
+      const value = readValue(tag.source, match.index + match[0].length);
+      for (const expression of leadingExpressions(value)) {
+        if (!ALLOWED_URL_FIELDS.some((allowed) => allowed.test(expression))) offending.push(expression);
+      }
+    }
   }
   return offending;
+}
+
+/**
+ * Counts `<script>` elements: templates must not contain JavaScript (see
+ * CONTRIBUTING.md), and expressions inside a script would not be escaped
+ * for that context.
+ * @param {string} html template source
+ * @returns {number}
+ */
+export function checkScriptElements(html) {
+  let count = 0;
+  for (const tag of scanTags(html)) {
+    if (!tag.closing && tag.name === 'script') count += 1;
+  }
+  return count;
 }
 
 function isFile(path) {
@@ -117,7 +249,11 @@ export function validateTemplate(dir) {
   }
 
   for (const file of listHtmlFiles(dir)) {
-    for (const expression of checkUrlAttributes(readFileSync(join(dir, file), 'utf8'))) {
+    const html = readFileSync(join(dir, file), 'utf8');
+    if (checkScriptElements(html) > 0) {
+      errors.push(`${file}: <script> is not allowed; templates must not contain JavaScript`);
+    }
+    for (const expression of checkUrlAttributes(html)) {
       errors.push(
         `${file}: URL attribute uses "${expression}"; only server-validated URL fields are allowed`,
       );

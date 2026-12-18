@@ -5,7 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { checkUrlAttributes, validateTemplate } from './validate.mjs';
+import { checkScriptElements, checkUrlAttributes, validateTemplate } from './validate.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const classic = join(repoRoot, 'templates', 'classic-barber');
@@ -112,6 +112,15 @@ describe('validateTemplate', () => {
     assert.deepEqual(validateTemplate(dir), ['options.tagline.default is longer than max_length']);
   });
 
+  it('rejects <script> elements', () => {
+    const dir = copyWith((toml) => toml);
+    const hero = join(dir, 'sections', 'hero.html');
+    writeFileSync(hero, `${readFileSync(hero, 'utf8')}\n<script>alert(1)</script>\n`);
+    assert.deepEqual(validateTemplate(dir), [
+      'sections/hero.html: <script> is not allowed; templates must not contain JavaScript',
+    ]);
+  });
+
   it('reports dynamic URLs that do not come from an allowed field', () => {
     const dir = copyWith((toml) => toml);
     const hero = join(dir, 'sections', 'hero.html');
@@ -149,5 +158,48 @@ describe('checkUrlAttributes', () => {
   it('checks single-quoted attribute values', () => {
     assert.deepEqual(checkUrlAttributes("<a href=' {{- options.link }}'>x</a>"), ['options.link']);
     assert.deepEqual(checkUrlAttributes("<a href='{{ urls.booking }}'>Book</a>"), []);
+  });
+  it('ignores text outside tags', () => {
+    assert.deepEqual(checkUrlAttributes('<p>src = {{ options.x }}</p>'), []);
+    assert.deepEqual(checkUrlAttributes('href={{ options.x }} and src="{{ options.y }}"'), []);
+    assert.deepEqual(checkUrlAttributes('<!-- <a href="{{ options.x }}"> -->'), []);
+    assert.deepEqual(checkUrlAttributes('<p>a < b</p><p>src={{ options.x }}</p>'), []);
+  });
+
+  it('leaves <script> and <style> content to their own rules', () => {
+    assert.deepEqual(checkUrlAttributes('<script>var src = {{ options.x }};</script>'), []);
+    assert.deepEqual(checkUrlAttributes('<style>a { --src: {{ options.x }} }</style>'), []);
+  });
+
+  it('finds the end of a tag past template syntax', () => {
+    assert.deepEqual(checkUrlAttributes('<a title="{{ a > b }}" href="{{ options.x }}">x</a>'), ['options.x']);
+    assert.deepEqual(
+      checkUrlAttributes('<a {% if n > 1 %}href={{ options.y }}{% endif %}>x</a>'),
+      ['options.y'],
+    );
+  });
+
+  it('checks every URL attribute of a tag', () => {
+    assert.deepEqual(
+      checkUrlAttributes('<img src="{{ member.photo_url }}" srcset="{{ options.x }}" alt="">'),
+      ['options.x'],
+    );
+  });
+
+  it('checks every expression that can start the URL', () => {
+    assert.deepEqual(checkUrlAttributes('<a href="{{ urls.booking }}{{ options.x }}">x</a>'), ['options.x']);
+    assert.deepEqual(
+      checkUrlAttributes('<a href="{% if options.a %}{{ options.a }}{% else %}{{ urls.booking }}{% endif %}">x</a>'),
+      ['options.a'],
+    );
+    // Literal text first fixes the scheme: later expressions are fine.
+    assert.deepEqual(checkUrlAttributes('<a href="tel:{{ business.phone }}{{ options.x }}">x</a>'), []);
+  });
+});
+
+describe('checkScriptElements', () => {
+  it('counts <script> elements, not the word in text or comments', () => {
+    assert.equal(checkScriptElements('<SCRIPT src="x.js"></SCRIPT><script>1</script>'), 2);
+    assert.equal(checkScriptElements('<p>no <b>script</b> here</p><!-- <script> -->'), 0);
   });
 });
