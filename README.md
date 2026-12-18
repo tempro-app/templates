@@ -16,13 +16,15 @@ websites are built from. Designers can contribute without touching Rust.
   (Jinja-like syntax) and are loaded by the server at runtime.
 - They only receive data: they cannot run code or make requests.
   HTML is **autoescaped** and **no JavaScript** is allowed.
+- The layout renders only the page body: the server builds `<head>` and
+  serves `color` options as a generated stylesheet (no inline CSS).
 - `template.toml` describes the template, its sections and its options. The
   panel editor turns options into forms automatically.
 
 ```
 templates/<id>/
 ├── template.toml      manifest, validated by schema/template.schema.json
-├── layouts/base.html  page skeleton
+├── layouts/base.html  page body (header, sections, footer)
 ├── sections/*.html    hero, services, team, location, hours, ...
 └── assets/style.css   styles (no external fonts or scripts)
 ```

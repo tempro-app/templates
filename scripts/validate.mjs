@@ -91,6 +91,13 @@ function* scanTags(html) {
   // comments and <style>/<script> content, which the scanner does not parse.
   const raw = /\{%[-+]?\s*(?:end)?raw\b/.exec(html);
   if (raw) throw new HtmlScanError(`{% raw %} on line ${lineOf(html, raw.index)} is not allowed`);
+  // An autoescape block can turn off HTML escaping. The server's sanitizer
+  // still removes anything dangerous, but escaping is part of the template
+  // contract, so the block is rejected anywhere, with any argument.
+  const autoescape = /\{%[-+]?\s*(?:end)?autoescape\b/.exec(html);
+  if (autoescape) {
+    throw new HtmlScanError(`{% autoescape %} on line ${lineOf(html, autoescape.index)} is not allowed`);
+  }
   let i = 0;
   while (i < html.length) {
     const skipped = skipTemplateSyntax(html, i);
