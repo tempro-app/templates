@@ -36,6 +36,14 @@ The full format is defined in [`schema/template.schema.json`](schema/template.sc
   marked *URL* in the context table below. The validator enforces this for
   attributes inside HTML tags, checking every expression that can start the
   value (including those in `{% if %}` branches), and also rejects `<script>`.
+  Literal text only counts as a safe prefix when it is outside every
+  `{% %}` block, because a block may render nothing: in
+  `href="{% if c %}tel:{% endif %}{{ x }}"` the field `x` must be a *URL*
+  field. Put the literal outside the block (`href="tel:{{ x }}"`) instead.
+  HTML and template comments are ignored, and a tag, quote, comment or
+  template construct left open at the end of a file is an error.
+- **No `{% raw %}` blocks.** Their literal output can hide markup from the
+  validator, so it rejects them.
 
 ## 3. Options
 

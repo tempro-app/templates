@@ -5,7 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { checkScriptElements, checkUrlAttributes, validateTemplate } from './validate.mjs';
+import { HtmlScanError, checkScriptElements, checkUrlAttributes, validateTemplate } from './validate.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const classic = join(repoRoot, 'templates', 'classic-barber');
@@ -195,11 +195,113 @@ describe('checkUrlAttributes', () => {
     // Literal text first fixes the scheme: later expressions are fine.
     assert.deepEqual(checkUrlAttributes('<a href="tel:{{ business.phone }}{{ options.x }}">x</a>'), []);
   });
+
+  it('does not take literal text inside a block as a guaranteed prefix', () => {
+    assert.deepEqual(
+      checkUrlAttributes('<a href="{% if options.c %}tel:{% endif %}{{ options.x }}">x</a>'),
+      ['options.x'],
+    );
+    assert.deepEqual(
+      checkUrlAttributes('<a href="{% for p in xs %}/{% endfor %}{{ options.x }}">x</a>'),
+      ['options.x'],
+    );
+    assert.deepEqual(
+      checkUrlAttributes('<a href="{% if c %}tel:{% else %}{% endif %}{{ options.x }}">x</a>'),
+      ['options.x'],
+    );
+    // Literal text outside any block, after the block closes, still fixes the scheme.
+    assert.deepEqual(
+      checkUrlAttributes('<a href="{% if c %}{{ urls.home }}{% endif %}tel:{{ options.x }}">x</a>'),
+      [],
+    );
+  });
+
+  it('skips template syntax inside quoted attribute values', () => {
+    const html = `<img alt="{{ business.name ~ "'s logo" }}" src="{{ options.logo }}">`;
+    assert.deepEqual(checkUrlAttributes(html), ['options.logo']);
+  });
+
+  it('skips string literals inside template syntax', () => {
+    assert.deepEqual(checkUrlAttributes('<a title="{{ "}}" }}" href="{{ options.x }}">x</a>'), ['options.x']);
+  });
+
+  it('ignores template comments', () => {
+    assert.deepEqual(checkUrlAttributes('{# <a href="{{ options.x }}"> #}'), []);
+  });
 });
 
 describe('checkScriptElements', () => {
   it('counts <script> elements, not the word in text or comments', () => {
     assert.equal(checkScriptElements('<SCRIPT src="x.js"></SCRIPT><script>1</script>'), 2);
     assert.equal(checkScriptElements('<p>no <b>script</b> here</p><!-- <script> -->'), 0);
+  });
+
+  it('counts a <script> after a quoted value holding a template string with the other quote', () => {
+    const html = `<img alt="{{ business.name ~ "'s logo" }}" src="{{ urls.home }}">\n<script>alert(1)</script>`;
+    assert.equal(checkScriptElements(html), 1);
+  });
+
+  it('ignores <script> inside template comments', () => {
+    assert.equal(checkScriptElements('{# <script>alert(1)</script> #}'), 0);
+    assert.equal(checkScriptElements('{#- <script> -#}<p>ok</p>'), 0);
+  });
+
+  it('fails closed on constructs left open at the end of the file', () => {
+    assert.throws(() => checkScriptElements('<img alt="unclosed><script>alert(1)</script>'), HtmlScanError);
+    assert.throws(() => checkScriptElements('<p>ok</p><img alt="x"'), HtmlScanError);
+    assert.throws(() => checkScriptElements('{{ business.name <script>alert(1)</script>'), HtmlScanError);
+    assert.throws(() => checkScriptElements('{# never closed <script>'), HtmlScanError);
+    assert.throws(() => checkScriptElements('<!-- never closed <script>'), HtmlScanError);
+    assert.throws(() => checkScriptElements('<script>alert(1)'), HtmlScanError);
+    assert.throws(() => checkUrlAttributes('<a href="{{ options.x }}'), HtmlScanError);
+  });
+
+  it('rejects raw blocks, whose literal output could hide markup from the scanner', () => {
+    const hiddenScript = '{% raw %}{{{% endraw %}<script>alert(1)</script>{% raw %}}}{% endraw %}';
+    const hiddenHref = '{% raw %}{{{% endraw %}<a href="{{ options.x }}">x</a>{% raw %}}}{% endraw %}';
+    assert.throws(() => checkScriptElements(hiddenScript), /raw/);
+    assert.throws(() => checkUrlAttributes(hiddenHref), /raw/);
+    assert.throws(() => checkScriptElements('{%- raw -%}x{%- endraw -%}'), /raw/);
+    assert.throws(() => checkScriptElements('<p title="{%+ raw %}x{% endraw %}">'), /raw/);
+    // Raw blocks opened where the scanner does not parse template syntax.
+    assert.throws(() => checkScriptElements('<style>{% raw %}</style>{{<script>alert(1)</script>}}{% endraw %}'), /raw/);
+    assert.throws(() => checkScriptElements('<!-- {% raw %} -->{{<script>alert(1)</script>}}{% endraw %}'), /raw/);
+    assert.throws(() => checkUrlAttributes('<style>{% raw %}</style>{{<a href="{{ options.x }}">}}{% endraw %}'), /raw/);
+    assert.throws(() => checkScriptElements('<script>{%raw%}</script>'), /raw/);
+    assert.throws(() => checkScriptElements('<p>{% endraw %}</p>'), /raw/);
+  });
+
+  it('ends expressions where the template engine does, counting nested braces', () => {
+    // The `}}` closing the inner dict does not end the expression, so `"{#"`
+    // stays a string literal and does not hide the markup after it.
+    const prefix = '{{ {"a": {"b": 1}} ~ "{#" }}';
+    const suffix = '{{ "#}" }}';
+    assert.deepEqual(checkUrlAttributes(`${prefix}<a href="{{ evil }}">x</a>${suffix}`), ['evil']);
+    assert.equal(checkScriptElements(`${prefix}<script>alert(1)</script>${suffix}`), 1);
+    assert.equal(checkScriptElements('{% set m = {"k": {"v": [1, {"w": 2}]}} %}<script></script>'), 1);
+    assert.throws(() => checkScriptElements('{{ {"a": 1 }}<script>'), HtmlScanError);
+  });
+});
+
+describe('validateTemplate HTML scanning', () => {
+  it('reports constructs left open as errors', () => {
+    const dir = copyWith((toml) => toml);
+    const hero = join(dir, 'sections', 'hero.html');
+    writeFileSync(hero, `${readFileSync(hero, 'utf8')}\n<img alt="unclosed>\n<script>alert(1)</script>\n`);
+    const errors = validateTemplate(dir);
+    assert.equal(errors.length, 1, errors.join('\n'));
+    assert.match(errors[0], /^sections\/hero\.html: .*never closed/);
+  });
+
+  it('rejects a <script> hidden behind a template string in an attribute', () => {
+    const dir = copyWith((toml) => toml);
+    const hero = join(dir, 'sections', 'hero.html');
+    writeFileSync(
+      hero,
+      `<img alt="{{ business.name ~ "'s logo" }}" src="{{ urls.home }}">\n${readFileSync(hero, 'utf8')}\n<script>alert(1)</script>\n`,
+    );
+    assert.deepEqual(validateTemplate(dir), [
+      'sections/hero.html: <script> is not allowed; templates must not contain JavaScript',
+    ]);
   });
 });

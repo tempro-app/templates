@@ -33,31 +33,80 @@ const URL_ATTRIBUTE_NAMES = 'href|src|srcset|action|formaction|poster|data|cite'
 const URL_ATTRIBUTE = new RegExp(`\\b(?:${URL_ATTRIBUTE_NAMES})\\s*=\\s*`, 'gi');
 // Elements whose content is raw text, not markup: skipped when scanning tags.
 const RAW_TEXT_ELEMENTS = new Set(['script', 'style']);
+/** Thrown when a tag, quote, comment or template construct is never closed. */
+export class HtmlScanError extends Error {}
+
 const TEMPLATE_DELIMITERS = { '{{': '}}', '{%': '%}', '{#': '#}' };
 
-/** Index just past the template construct starting at `i`, or -1 if none. */
+/** 1-based line number of `index` in `source`, for error messages. */
+function lineOf(source, index) {
+  return source.slice(0, index).split('\n').length;
+}
+
+/**
+ * Index just past the template construct starting at `i`, or -1 if none.
+ * String literals inside `{{ }}` and `{% %}` are skipped, so `{{ "}}" }}`
+ * ends at the last `}}`. Throws HtmlScanError if the construct never closes.
+ */
 function skipTemplateSyntax(source, i) {
-  const close = TEMPLATE_DELIMITERS[source.slice(i, i + 2)];
+  const open = source.slice(i, i + 2);
+  const close = TEMPLATE_DELIMITERS[open];
   if (!close) return -1;
-  const end = source.indexOf(close, i + 2);
-  return end === -1 ? source.length : end + 2;
+  let j = i + 2;
+  // Like the template lexer, a closing delimiter only ends the construct when
+  // every bracket opened inside it is closed: in `{{ {"a": {"b": 1}} }}` the
+  // first `}}` belongs to the dict literal.
+  let depth = 0;
+  while (j < source.length) {
+    if (depth === 0 && source.startsWith(close, j)) return j + 2;
+    const ch = source[j];
+    if (open !== '{#') {
+      if (ch === '{' || ch === '[' || ch === '(') depth += 1;
+      else if ((ch === '}' || ch === ']' || ch === ')') && depth > 0) depth -= 1;
+    }
+    if (open !== '{#' && (ch === '"' || ch === "'")) {
+      j += 1;
+      while (j < source.length && source[j] !== ch) j += source[j] === '\\' ? 2 : 1;
+      if (j >= source.length) break;
+    }
+    j += 1;
+  }
+  throw new HtmlScanError(`${open} on line ${lineOf(source, i)} is never closed`);
 }
 
 /**
  * Yields every HTML start/end tag (`<name ...>` or `</name>`) with its name
- * (lowercase) and source. Text, HTML comments and the content of `<script>`
- * and `<style>` are not tags. The end of a tag is found past quoted values
- * and template syntax, so `{{ a > b }}` does not end it.
+ * (lowercase) and source. Text, HTML comments, template syntax outside tags
+ * (including `{# #}` comments) and the content of `<script>` and `<style>`
+ * are not tags. The end of a tag is found past quoted values and template
+ * syntax (also inside quotes), so `{{ a > b }}` and `{{ "'" }}` do not end
+ * it. Anything left open at the end of the file throws HtmlScanError: the
+ * scan fails closed instead of swallowing the rest of the file.
  * @param {string} html template source
  */
 function* scanTags(html) {
+  // A raw block outputs its body literally, so it could emit a bare `{{` that
+  // hides the markup after it from this scanner. Templates never need it, so
+  // raw and endraw tags are rejected anywhere in the file, including inside
+  // comments and <style>/<script> content, which the scanner does not parse.
+  const raw = /\{%[-+]?\s*(?:end)?raw\b/.exec(html);
+  if (raw) throw new HtmlScanError(`{% raw %} on line ${lineOf(html, raw.index)} is not allowed`);
   let i = 0;
   while (i < html.length) {
-    const start = html.indexOf('<', i);
-    if (start === -1) return;
+    const skipped = skipTemplateSyntax(html, i);
+    if (skipped !== -1) {
+      i = skipped;
+      continue;
+    }
+    if (html[i] !== '<') {
+      i += 1;
+      continue;
+    }
+    const start = i;
     if (html.startsWith('<!--', start)) {
       const end = html.indexOf('-->', start + 4);
-      i = end === -1 ? html.length : end + 3;
+      if (end === -1) throw new HtmlScanError(`HTML comment on line ${lineOf(html, start)} is never closed`);
+      i = end + 3;
       continue;
     }
     const nameMatch = /^<\/?([a-zA-Z][a-zA-Z0-9-]*)/.exec(html.slice(start, start + 64));
@@ -67,28 +116,34 @@ function* scanTags(html) {
     }
     let j = start + nameMatch[0].length;
     let quote = null;
+    let quoteStart = -1;
     while (j < html.length) {
+      const skippedInTag = skipTemplateSyntax(html, j);
+      if (skippedInTag !== -1) {
+        j = skippedInTag;
+        continue;
+      }
       const ch = html[j];
       if (quote) {
         if (ch === quote) quote = null;
-        j += 1;
       } else if (ch === '"' || ch === "'") {
         quote = ch;
-        j += 1;
+        quoteStart = j;
       } else if (ch === '>') {
         break;
-      } else {
-        const skipped = skipTemplateSyntax(html, j);
-        j = skipped === -1 ? j + 1 : skipped;
       }
+      j += 1;
     }
+    if (quote) throw new HtmlScanError(`quote on line ${lineOf(html, quoteStart)} is never closed`);
+    if (j >= html.length) throw new HtmlScanError(`tag on line ${lineOf(html, start)} is never closed`);
     const name = nameMatch[1].toLowerCase();
     const closing = html[start + 1] === '/';
     yield { name, closing, source: html.slice(start, j + 1) };
     i = j + 1;
     if (!closing && RAW_TEXT_ELEMENTS.has(name)) {
       const end = html.slice(i).search(new RegExp(`</${name}[\\s>/]`, 'i'));
-      i = end === -1 ? html.length : i + end;
+      if (end === -1) throw new HtmlScanError(`<${name}> on line ${lineOf(html, start)} is never closed`);
+      i += end;
     }
   }
 }
@@ -111,30 +166,47 @@ function readValue(tag, i) {
   return tag.slice(start, j);
 }
 
+// Template tags that open a block closed by `{% end<name> %}`. A block may
+// render nothing (a false condition, an empty loop), so literal text inside
+// it is never a guaranteed URL prefix.
+const BLOCK_TAGS = new Set(['if', 'for', 'with', 'block', 'filter', 'macro', 'call', 'autoescape', 'raw']);
+
+/** +1 if the `{% ... %}` tag `inner` (without delimiters) opens a block, -1 if it closes one, else 0. */
+function blockEffect(inner) {
+  const body = inner.replace(/^[-+]/, '').replace(/[-+]$/, '').trim();
+  const word = /^[a-z_]+/.exec(body)?.[0] ?? '';
+  if (word.startsWith('end')) return -1;
+  // `{% set x %}...{% endset %}` is a block; `{% set x = 1 %}` is not.
+  if (BLOCK_TAGS.has(word) || (word === 'set' && !body.includes('='))) return 1;
+  return 0;
+}
+
 /**
- * Expressions (`{{ ... }}`) that can start the URL in `value`: those preceded
- * only by whitespace, template tags (`{% %}`, `{# #}`) and other expressions.
- * Literal text (`tel:`, `/`, `#`, ...) fixes the URL scheme, so later
- * expressions are not checked.
+ * Expressions (`{{ ... }}`) that can start the URL in `value`. Literal text
+ * (`tel:`, `/`, `#`, ...) fixes the URL scheme only when it is outside every
+ * `{% %}` block, because a block may render nothing; expressions after such
+ * text are not checked. Every other expression is returned (fail closed).
  */
 function leadingExpressions(value) {
   const expressions = [];
+  let depth = 0;
   let i = 0;
   while (i < value.length) {
-    if (/\s/.test(value[i])) {
+    const end = skipTemplateSyntax(value, i);
+    if (end === -1) {
+      if (/\s/.test(value[i])) {
+        i += 1;
+        continue;
+      }
+      if (depth === 0) break;
       i += 1;
       continue;
     }
-    const end = skipTemplateSyntax(value, i);
-    if (end === -1) break;
+    const inner = value.slice(i + 2, end - 2);
     if (value.startsWith('{{', i)) {
-      expressions.push(
-        value
-          .slice(i + 2, end - 2)
-          .replace(/^[-+]/, '')
-          .replace(/[-+]$/, '')
-          .trim(),
-      );
+      expressions.push(inner.replace(/^[-+]/, '').replace(/[-+]$/, '').trim());
+    } else if (value.startsWith('{%', i)) {
+      depth = Math.max(0, depth + blockEffect(inner));
     }
     i = end;
   }
@@ -250,10 +322,20 @@ export function validateTemplate(dir) {
 
   for (const file of listHtmlFiles(dir)) {
     const html = readFileSync(join(dir, file), 'utf8');
-    if (checkScriptElements(html) > 0) {
+    let scripts;
+    let urls;
+    try {
+      scripts = checkScriptElements(html);
+      urls = checkUrlAttributes(html);
+    } catch (error) {
+      if (!(error instanceof HtmlScanError)) throw error;
+      errors.push(`${file}: ${error.message}`);
+      continue;
+    }
+    if (scripts > 0) {
       errors.push(`${file}: <script> is not allowed; templates must not contain JavaScript`);
     }
-    for (const expression of checkUrlAttributes(html)) {
+    for (const expression of urls) {
       errors.push(
         `${file}: URL attribute uses "${expression}"; only server-validated URL fields are allowed`,
       );
