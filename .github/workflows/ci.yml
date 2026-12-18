@@ -1,0 +1,33 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  merge_group:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: validate templates
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Validator unit tests
+        run: pnpm test
+      - name: Validate every template.toml against the schema
+        run: pnpm validate
+      - name: Reject JavaScript in templates
+        run: |
+          if grep -RIniE '<script|javascript:|\bon[a-z]+=' templates/; then
+            echo "Templates must not contain JavaScript." >&2
+            exit 1
+          fi
