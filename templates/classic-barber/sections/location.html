@@ -10,7 +10,8 @@
     <ul class="location__contact">
       {% if business.phone %}<li><a href="tel:{{ business.phone | replace(' ', '') }}">{{ business.phone }}</a></li>{% endif %}
       {% if business.email %}<li><a href="mailto:{{ business.email }}">{{ business.email }}</a></li>{% endif %}
-      {% if business.map_url %}<li><a href="{{ business.map_url }}" rel="noopener">Open in maps</a></li>{% endif %}
+      {#- The server only accepts https:// map URLs; checked here too as defense in depth. #}
+      {% if business.map_url is startingwith("https://") %}<li><a href="{{ business.map_url }}" rel="noopener">Open in maps</a></li>{% endif %}
     </ul>
   </div>
 </section>

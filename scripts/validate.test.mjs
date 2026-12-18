@@ -1,21 +1,34 @@
 import assert from 'node:assert/strict';
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { after, describe, it } from 'node:test';
+import { afterEach, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { validateTemplate } from './validate.mjs';
+import { checkUrlAttributes, validateTemplate } from './validate.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const classic = join(repoRoot, 'templates', 'classic-barber');
-const workDir = mkdtempSync(join(tmpdir(), 'tempro-templates-'));
 
-after(() => rmSync(workDir, { recursive: true, force: true }));
+// Every test gets its own temporary directory, removed afterwards, so tests
+// never depend on each other or on their order.
+const tempDirs = [];
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
 
-/** Copies classic-barber into a temp folder and edits its manifest. */
-function copyWith(name, edit) {
-  const dir = join(workDir, name);
+function freshDir() {
+  const dir = mkdtempSync(join(tmpdir(), 'tempro-templates-'));
+  tempDirs.push(dir);
+  return dir;
+}
+
+/**
+ * Copies classic-barber into a new temp folder named `name` and edits its
+ * manifest. Defaults to the real folder name so only the edit can fail.
+ */
+function copyWith(edit, name = 'classic-barber') {
+  const dir = join(freshDir(), name);
   cpSync(classic, dir, { recursive: true });
   const manifestPath = join(dir, 'template.toml');
   writeFileSync(manifestPath, edit(readFileSync(manifestPath, 'utf8')));
@@ -28,51 +41,102 @@ describe('validateTemplate', () => {
   });
 
   it('rejects a folder without template.toml', () => {
-    assert.deepEqual(validateTemplate(workDir), ['missing template.toml']);
+    const dir = freshDir();
+    assert.deepEqual(validateTemplate(dir), ['missing template.toml']);
   });
 
   it('rejects invalid TOML', () => {
-    const dir = copyWith('broken-toml', () => '[template\n');
+    const dir = copyWith(() => '[template\n');
     assert.match(validateTemplate(dir)[0], /not valid TOML/);
   });
 
   it('reports schema violations', () => {
-    const dir = copyWith('bad-version', (toml) => toml.replace('version = "0.1.0"', 'version = "1.0"'));
+    const dir = copyWith((toml) => toml.replace('version = "0.1.0"', 'version = "1.0"'));
     assert.ok(validateTemplate(dir).some((e) => e.includes('/template/version')));
   });
 
   it('requires the id to match the folder name', () => {
-    const dir = copyWith('other-name', (toml) => toml);
+    const dir = copyWith((toml) => toml, 'other-name');
     assert.deepEqual(validateTemplate(dir), [
       'template.id "classic-barber" must match folder name "other-name"',
     ]);
   });
 
-  it('reports missing section files and unknown sections in the order', () => {
-    const dir = copyWith('classic-barber', (toml) =>
-      toml
-        .replace('sections/team.html', 'sections/missing.html')
-        .replace('"hours"]', '"hours", "gallery"]'),
-    );
-    const errors = validateTemplate(dir);
-    assert.ok(errors.includes('referenced file not found: sections/missing.html'));
-    assert.ok(errors.includes('layout.default_order references unknown section "gallery"'));
+  it('requires a sections/<id>.html file for every section', () => {
+    const dir = copyWith((toml) => toml);
+    rmSync(join(dir, 'sections', 'team.html'));
+    assert.deepEqual(validateTemplate(dir), ['section "team" needs the file sections/team.html']);
+  });
+
+  it('rejects directories where files are expected', () => {
+    const dir = copyWith((toml) => toml.replace('stylesheet = "assets/style.css"', 'stylesheet = "assets"'));
+    rmSync(join(dir, 'sections', 'hours.html'));
+    mkdirSync(join(dir, 'sections', 'hours.html'));
+    assert.deepEqual(validateTemplate(dir), [
+      'referenced file not found: assets',
+      'section "hours" needs the file sections/hours.html',
+    ]);
+  });
+
+  it('reports unknown sections in the default order', () => {
+    const dir = copyWith((toml) => toml.replace('"hours"]', '"hours", "gallery"]'));
+    assert.deepEqual(validateTemplate(dir), ['layout.default_order references unknown section "gallery"']);
+  });
+
+  it('rejects duplicated sections in the default order', () => {
+    const dir = copyWith((toml) => toml.replace('"hours"]', '"hours", "hero"]'));
+    assert.ok(validateTemplate(dir).some((e) => e.startsWith('template.toml/layout/default_order')));
+  });
+
+  it('requires required sections to be in the default order', () => {
+    const dir = copyWith((toml) => toml.replace('default_order = ["hero", ', 'default_order = ['));
+    assert.deepEqual(validateTemplate(dir), ['required section "hero" is missing from layout.default_order']);
   });
 
   it('rejects colors that are not #RRGGBB', () => {
-    const dir = copyWith('bad-color', (toml) => toml.replace('"#b08d57"', '"red; background: url(x)"'));
-    assert.ok(validateTemplate(dir).length > 0);
+    const dir = copyWith((toml) => toml.replace('"#b08d57"', '"red; background: url(x)"'));
+    const errors = validateTemplate(dir);
+    assert.ok(
+      errors.some((e) => e.startsWith('template.toml/options/accent_color/default')),
+      errors.join('\n'),
+    );
   });
 
   it('requires select defaults to be one of the choices', () => {
-    rmSync(join(workDir, 'classic-barber'), { recursive: true, force: true });
-    const dir = copyWith('classic-barber', (toml) => toml.replace('default = "serif"', 'default = "mono"'));
+    const dir = copyWith((toml) => toml.replace('default = "serif"', 'default = "mono"'));
     assert.deepEqual(validateTemplate(dir), ['options.heading_font.default must be one of its choices']);
   });
 
   it('rejects text defaults longer than max_length', () => {
-    rmSync(join(workDir, 'classic-barber'), { recursive: true, force: true });
-    const dir = copyWith('classic-barber', (toml) => toml.replace('max_length = 120', 'max_length = 5'));
+    const dir = copyWith((toml) => toml.replace('max_length = 120', 'max_length = 5'));
     assert.deepEqual(validateTemplate(dir), ['options.tagline.default is longer than max_length']);
+  });
+
+  it('reports dynamic URLs that do not come from an allowed field', () => {
+    const dir = copyWith((toml) => toml);
+    const hero = join(dir, 'sections', 'hero.html');
+    writeFileSync(hero, `${readFileSync(hero, 'utf8')}\n<a href="{{ business.website }}">Web</a>\n`);
+    assert.deepEqual(validateTemplate(dir), [
+      'sections/hero.html: URL attribute uses "business.website"; only server-validated URL fields are allowed',
+    ]);
+  });
+});
+
+describe('checkUrlAttributes', () => {
+  it('accepts literals, server-generated URLs and allow-listed fields', () => {
+    const html = [
+      '<a href="#main">Skip</a>',
+      '<a href="{{ urls.booking }}">Book</a>',
+      '<a href="tel:{{ business.phone }}">Call</a>',
+      '<a href="{{business.map_url}}">Map</a>',
+      '<img src="{{ member.photo_url }}" alt="">',
+    ].join('\n');
+    assert.deepEqual(checkUrlAttributes(html), []);
+  });
+
+  it('rejects owner-controlled values at the start of a URL attribute', () => {
+    assert.deepEqual(checkUrlAttributes(`<a HREF = '{{ options.tagline }}'>x</a>`), ['options.tagline']);
+    assert.deepEqual(checkUrlAttributes('<img src="{{ business.name | lower }}">'), ['business.name | lower']);
+    assert.deepEqual(checkUrlAttributes('<form action="{{ business.email }}"></form>'), ['business.email']);
   });
 });

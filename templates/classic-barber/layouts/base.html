@@ -1,7 +1,8 @@
 {#-
   Base layout of the "classic-barber" template.
   Rendered by the tempro server with MiniJinja; HTML autoescaping is on.
-  Scripts are not allowed; the Content-Security-Policy blocks them on business sites.
+  Scripts are not allowed; the server will also block them with a
+  Content-Security-Policy on business sites (planned).
   Context contract: see CONTRIBUTING.md in the templates repository.
 -#}
 <!doctype html>
@@ -25,6 +26,7 @@
   </header>
 
   <main id="main">
+    {#- Each section id maps to sections/<id>.html (ids are validated by the server). #}
     {%- for section in page.sections %}
       {% include "sections/" ~ section.id ~ ".html" %}
     {%- endfor %}

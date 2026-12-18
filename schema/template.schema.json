@@ -106,7 +106,7 @@
       }
     },
     "sections": {
-      "description": "Sections the business can enable, reorder and configure.",
+      "description": "Sections the business can enable, reorder and configure. Each key <id> is rendered from the file sections/<id>.html.",
       "type": "object",
       "minProperties": 1,
       "propertyNames": {
@@ -116,13 +116,9 @@
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "file",
           "label"
         ],
         "properties": {
-          "file": {
-            "$ref": "#/$defs/htmlPath"
-          },
           "label": {
             "type": "string",
             "minLength": 1,
